@@ -30,3 +30,4 @@ jobs:
           python -m pytest -q
           python examples/first_order.py
           python examples/profile.py
+          python examples/output_slew.py
