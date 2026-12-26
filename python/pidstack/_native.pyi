@@ -1,6 +1,10 @@
-from typing import Literal
+from typing import ClassVar, final
 
-AntiWindup = Literal["none", "partial_integration"]
+@final
+class AntiWindup:
+    NONE: ClassVar[AntiWindup]
+    PARTIAL_INTEGRATION: ClassVar[AntiWindup]
+
 Limits = tuple[float | None, float | None]
 
 class PidConfig:
@@ -22,7 +26,7 @@ class PidConfig:
     def tau_d(self) -> float: ...
 
 class Pid:
-    def __init__(self, config: PidConfig | None = None, *, anti_windup: AntiWindup = "none") -> None: ...
+    def __init__(self, config: PidConfig | None = None, *, anti_windup: AntiWindup = AntiWindup.NONE) -> None: ...
     @property
     def config(self) -> PidConfig: ...
     @property
@@ -34,7 +38,7 @@ class Pid:
 class Controller:
     def __init__(
         self, config: PidConfig | None = None, *, output_limits: Limits = (None, None),
-        anti_windup: AntiWindup = "none",
+        anti_windup: AntiWindup = AntiWindup.NONE,
     ) -> None: ...
     @property
     def config(self) -> PidConfig: ...

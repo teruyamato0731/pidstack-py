@@ -22,20 +22,37 @@ fn positive_dt(dt: f64) -> PyResult<()> {
     }
 }
 
-fn mode(value: &str) -> PyResult<AntiWindup> {
-    match value {
-        "none" => Ok(AntiWindup::None),
-        "partial_integration" => Ok(AntiWindup::PartialIntegration),
-        _ => Err(PyValueError::new_err(
-            "anti_windup must be 'none' or 'partial_integration'",
-        )),
+/// Anti-windup mode selected at controller construction.
+#[pyclass(
+    name = "AntiWindup",
+    module = "pidstack",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    frozen,
+    eq,
+    hash,
+    from_py_object
+)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+enum PyAntiWindup {
+    None,
+    PartialIntegration,
+}
+
+impl From<PyAntiWindup> for AntiWindup {
+    fn from(value: PyAntiWindup) -> Self {
+        match value {
+            PyAntiWindup::None => Self::None,
+            PyAntiWindup::PartialIntegration => Self::PartialIntegration,
+        }
     }
 }
 
-fn mode_name(value: AntiWindup) -> &'static str {
-    match value {
-        AntiWindup::None => "none",
-        AntiWindup::PartialIntegration => "partial_integration",
+impl From<AntiWindup> for PyAntiWindup {
+    fn from(value: AntiWindup) -> Self {
+        match value {
+            AntiWindup::None => Self::None,
+            AntiWindup::PartialIntegration => Self::PartialIntegration,
+        }
     }
 }
 
@@ -142,9 +159,9 @@ struct PyPid {
 #[pymethods]
 impl PyPid {
     #[new]
-    #[pyo3(signature = (config=None, *, anti_windup="none"))]
-    fn new(config: Option<PyRef<'_, PyPidConfig>>, anti_windup: &str) -> PyResult<Self> {
-        let inner = Pid::with_anti_windup(config_or_default(config), mode(anti_windup)?)
+    #[pyo3(signature = (config=None, *, anti_windup=PyAntiWindup::None))]
+    fn new(config: Option<PyRef<'_, PyPidConfig>>, anti_windup: PyAntiWindup) -> PyResult<Self> {
+        let inner = Pid::with_anti_windup(config_or_default(config), anti_windup.into())
             .map_err(invalid_config)?;
         Ok(Self { inner })
     }
@@ -157,8 +174,8 @@ impl PyPid {
     }
 
     #[getter]
-    fn anti_windup(&self) -> &'static str {
-        mode_name(self.inner.anti_windup())
+    fn anti_windup(&self) -> PyAntiWindup {
+        self.inner.anti_windup().into()
     }
 
     fn configure(&mut self, config: PyRef<'_, PyPidConfig>) -> PyResult<()> {
@@ -200,17 +217,17 @@ struct PyController {
 #[pymethods]
 impl PyController {
     #[new]
-    #[pyo3(signature = (config=None, *, output_limits=(None, None), anti_windup="none"))]
+    #[pyo3(signature = (config=None, *, output_limits=(None, None), anti_windup=PyAntiWindup::None))]
     fn new(
         config: Option<PyRef<'_, PyPidConfig>>,
         output_limits: Limits,
-        anti_windup: &str,
+        anti_windup: PyAntiWindup,
     ) -> PyResult<Self> {
         let inner = Controller::builder(ControllerConfig {
             pid: config_or_default(config),
             output_bounds: bounds(output_limits)?,
         })
-        .anti_windup(mode(anti_windup)?)
+        .anti_windup(anti_windup.into())
         .build()
         .map_err(invalid_config)?;
         Ok(Self { inner })
@@ -229,8 +246,8 @@ impl PyController {
     }
 
     #[getter]
-    fn anti_windup(&self) -> &'static str {
-        mode_name(self.inner.anti_windup())
+    fn anti_windup(&self) -> PyAntiWindup {
+        self.inner.anti_windup().into()
     }
 
     #[getter]
@@ -284,6 +301,7 @@ impl PyController {
 
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<PyAntiWindup>()?;
     module.add_class::<PyPidConfig>()?;
     module.add_class::<PyPid>()?;
     module.add_class::<PyController>()?;

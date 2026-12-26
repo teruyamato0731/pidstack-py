@@ -1,12 +1,12 @@
 """Simulate a unit-gain first-order plant, with a 20 ms control period."""
 from math import exp
 
-from pidstack import Controller, PidConfig
+from pidstack import AntiWindup, Controller, PidConfig
 
 controller = Controller(
     PidConfig(kp=2.0, ki=1.0, gamma=0.0),
     output_limits=(-2.0, 2.0),
-    anti_windup="partial_integration",
+    anti_windup=AntiWindup.PARTIAL_INTEGRATION,
 )
 controller.reset(0.0, 0.0)
 controller.target = 1.0

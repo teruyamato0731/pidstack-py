@@ -12,12 +12,12 @@
 ## Usage
 
 ```python
-from pidstack import Controller, PidConfig
+from pidstack import AntiWindup, Controller, PidConfig
 
 controller = Controller(
     PidConfig(kp=2.0, ki=1.0, gamma=0.0),
     output_limits=(-1.0, 1.0),
-    anti_windup="partial_integration",
+    anti_windup=AntiWindup.PARTIAL_INTEGRATION,
 )
 controller.reset(target=0.0, measurement=0.0)
 controller.target = 1.0
@@ -26,6 +26,9 @@ command = controller.update(measurement=0.5, dt=0.01)
 
 `Pid` accepts the reference every update; `Controller` holds a target.
 Both delegate the control computation to pidstack-rs 0.1.0 using f64.
+Choose the anti-windup mode with `AntiWindup.NONE` (default) or
+`AntiWindup.PARTIAL_INTEGRATION`; strings and integers are not accepted.
+The mode is a native immutable enum value; compare values using `==`.
 Config objects are immutable. `configure` retunes gains without clearing
 history except where required by the Rust core; `reset` initializes history.
 A limit of `None` means unbounded on that side. Time is in seconds.
