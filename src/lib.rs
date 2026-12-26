@@ -1,12 +1,17 @@
-use pidstack::{AntiWindup, ConfigError, Controller, ControllerConfig, Pid, PidConfig, Range};
+use pidstack::{
+    AntiWindup, ConfigError, Controller, ControllerConfig, NoFeedforward, Pid, PidConfig, Range,
+    RateLimiter,
+};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 
 mod profile;
 use profile::{OptionalProfiler, PyProfileReference, PyTrapezoidalProfiler};
+mod slew;
+use slew::{PyRateLimiter, PyRateLimiterConfig};
 
 fn invalid_config(error: ConfigError) -> PyErr {
-    PyValueError::new_err(format!("invalid PID configuration: {error:?}"))
+    PyValueError::new_err(format!("invalid pidstack configuration: {error:?}"))
 }
 
 fn finite(value: f64, name: &str) -> PyResult<()> {
@@ -211,78 +216,122 @@ impl PyPid {
     }
 }
 
-/// Controller with a held target, optional motion profiler and total command bounds.
+// OutputSlew is sealed by the Rust library. Python chooses between just two
+// controller types at runtime; OptionalProfiler keeps the reference axis shared.
+#[derive(Clone, Copy)]
+enum ControllerState {
+    NoSlew(Controller<f64, OptionalProfiler>),
+    Slew(Controller<f64, OptionalProfiler, NoFeedforward, RateLimiter<f64>>),
+}
+
+macro_rules! controller_call {
+    ($state:expr, $method:ident $(, $args:expr)* $(,)?) => {
+        match $state {
+            ControllerState::NoSlew(controller) => controller.$method($($args),*),
+            ControllerState::Slew(controller) => controller.$method($($args),*),
+        }
+    };
+}
+
+/// Controller with a held target, optional motion profile and command slew.
 #[pyclass(name = "Controller", module = "pidstack")]
 struct PyController {
-    inner: Controller<f64, OptionalProfiler>,
+    inner: ControllerState,
 }
 
 #[pymethods]
 impl PyController {
     #[new]
-    #[pyo3(signature = (config=None, *, output_limits=(None, None), anti_windup=PyAntiWindup::None, profiler=None))]
+    #[pyo3(signature = (config=None, *, output_limits=(None, None), anti_windup=PyAntiWindup::None, profiler=None, output_slew=None))]
     fn new(
         config: Option<PyRef<'_, PyPidConfig>>,
         output_limits: Limits,
         anti_windup: PyAntiWindup,
         profiler: Option<PyRef<'_, PyTrapezoidalProfiler>>,
+        output_slew: Option<PyRef<'_, PyRateLimiterConfig>>,
     ) -> PyResult<Self> {
-        let inner = Controller::builder(ControllerConfig {
+        let builder = Controller::builder(ControllerConfig {
             pid: config_or_default(config),
             output_bounds: bounds(output_limits)?,
         })
         .anti_windup(anti_windup.into())
-        .profiler(OptionalProfiler::from_config(profiler.as_deref())?)
-        .build()
-        .map_err(invalid_config)?;
+        .profiler(OptionalProfiler::from_config(profiler.as_deref())?);
+        let inner = match output_slew {
+            None => ControllerState::NoSlew(builder.build().map_err(invalid_config)?),
+            Some(config) => ControllerState::Slew(
+                builder
+                    .output_slew(config.inner)
+                    .map_err(invalid_config)?
+                    .build()
+                    .map_err(invalid_config)?,
+            ),
+        };
         Ok(Self { inner })
     }
 
     #[getter]
     fn config(&self) -> PyPidConfig {
         PyPidConfig {
-            inner: self.inner.config().pid,
+            inner: controller_call!(&self.inner, config).pid,
         }
     }
 
     #[getter]
     fn output_limits(&self) -> Limits {
-        limits(self.inner.config().output_bounds)
+        limits(controller_call!(&self.inner, config).output_bounds)
     }
 
     #[getter]
     fn anti_windup(&self) -> PyAntiWindup {
-        self.inner.anti_windup().into()
+        controller_call!(&self.inner, anti_windup).into()
     }
 
     #[getter]
     fn target(&self) -> f64 {
-        self.inner.target()
+        controller_call!(&self.inner, target)
     }
 
     /// Latest applied profile sample, or the scalar target in direct mode.
     #[getter]
     fn reference(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.inner.profiler().reference(py, self.inner.target())
+        controller_call!(&self.inner, profiler).reference(py, controller_call!(&self.inner, target))
     }
 
     /// Maximum velocity and acceleration, or None in direct mode.
     #[getter]
     fn profile_limits(&self) -> Option<(f64, f64)> {
-        self.inner.profiler().limits()
+        controller_call!(&self.inner, profiler).limits()
     }
 
     #[pyo3(signature = (*, max_velocity, max_acceleration))]
     fn configure_profile(&mut self, max_velocity: f64, max_acceleration: f64) -> PyResult<()> {
-        self.inner
-            .profiler_mut()
-            .configure(max_velocity, max_acceleration)
+        controller_call!(&mut self.inner, profiler_mut).configure(max_velocity, max_acceleration)
+    }
+
+    /// Configured output slew, or None when disabled.
+    #[getter]
+    fn output_slew_config(&self) -> Option<PyRateLimiterConfig> {
+        match &self.inner {
+            ControllerState::NoSlew(_) => None,
+            ControllerState::Slew(controller) => Some(controller.output_slew_config().into()),
+        }
+    }
+
+    fn configure_output_slew(&mut self, config: PyRef<'_, PyRateLimiterConfig>) -> PyResult<()> {
+        match &mut self.inner {
+            ControllerState::NoSlew(_) => {
+                Err(PyValueError::new_err("controller has no output slew"))
+            }
+            ControllerState::Slew(controller) => controller
+                .configure_output_slew(config.inner)
+                .map_err(invalid_config),
+        }
     }
 
     #[setter]
     fn set_target(&mut self, target: f64) -> PyResult<()> {
         finite(target, "target")?;
-        self.inner.set_target(target);
+        controller_call!(&mut self.inner, set_target, target);
         Ok(())
     }
 
@@ -294,14 +343,17 @@ impl PyController {
     ) -> PyResult<()> {
         let output_bounds = match output_limits {
             Some(limits) => bounds(limits)?,
-            None => self.inner.config().output_bounds,
+            None => controller_call!(&self.inner, config).output_bounds,
         };
-        self.inner
-            .configure(ControllerConfig {
+        controller_call!(
+            &mut self.inner,
+            configure,
+            ControllerConfig {
                 pid: config.inner,
                 output_bounds,
-            })
-            .map_err(invalid_config)
+            }
+        )
+        .map_err(invalid_config)
     }
 
     #[pyo3(signature = (target, measurement, previous_output=0.0, *, reference_velocity=0.0))]
@@ -315,10 +367,10 @@ impl PyController {
         finite(target, "target")?;
         finite(measurement, "measurement")?;
         finite(previous_output, "previous_output")?;
-        self.inner
-            .profiler()
-            .validate_reset_velocity(reference_velocity)?;
-        self.inner.reset_with_reference_velocity(
+        controller_call!(&self.inner, profiler).validate_reset_velocity(reference_velocity)?;
+        controller_call!(
+            &mut self.inner,
+            reset_with_reference_velocity,
             target,
             measurement,
             previous_output,
@@ -331,8 +383,8 @@ impl PyController {
         finite(measurement, "measurement")?;
         positive_dt(dt)?;
         let mut next = self.inner;
-        let output = checked_output(next.update(measurement, dt))?;
-        next.profiler().validate_reference()?;
+        let output = checked_output(controller_call!(&mut next, update, measurement, dt))?;
+        controller_call!(&next, profiler).validate_reference()?;
         self.inner = next;
         Ok(output)
     }
@@ -344,6 +396,8 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyPidConfig>()?;
     module.add_class::<PyProfileReference>()?;
     module.add_class::<PyTrapezoidalProfiler>()?;
+    module.add_class::<PyRateLimiterConfig>()?;
+    module.add_class::<PyRateLimiter>()?;
     module.add_class::<PyPid>()?;
     module.add_class::<PyController>()?;
     Ok(())

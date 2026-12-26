@@ -39,7 +39,7 @@ command is not proof that every intermediate is representable.
 
 This development version supports direct PID feedback, setpoint weights,
 derivative filtering, amplitude limits, partial-integration anti-windup,
-and trapezoidal/triangular motion profiling. Output slew and feedforward
+trapezoidal/triangular motion profiling, and output slew limiting. Feedforward
 will be added separately. See [first-order plant example](examples/first_order.py).
 
 ### Motion profiling
@@ -70,6 +70,35 @@ Limits must be finite and positive; reset speed must be within the limit.
 Invalid calls leave state unchanged. Finite returned samples are checked;
 representable intermediate arithmetic remains a caller precondition.
 See the [profile tracking example](examples/profile.py).
+
+### Output slew limiting
+
+```python
+from pidstack import Controller, PidConfig, RateLimiterConfig
+
+controller = Controller(
+    PidConfig(kp=2.0),
+    output_limits=(-2.0, 2.0),
+    output_slew=RateLimiterConfig(rise_rate=1.0, fall_rate=2.0),
+)
+controller.reset(target=0.0, measurement=0.0, previous_output=0.0)
+controller.target = 5.0
+assert controller.update(measurement=0.0, dt=0.1) == 0.1
+```
+
+Rates are nonnegative finite magnitudes in output units per second; zero
+prevents motion in that direction. Use `RateLimiterConfig.symmetric(rate)`
+for equal rates. The Controller applies slew to the total output together with
+amplitude bounds and anti-windup in the Rust core. If the previous output is
+outside newly configured amplitude bounds and the reachable interval does
+not intersect them, amplitude takes priority. The actual adopted output
+seeds the next interval. Use `configure_output_slew(config)` to retune the
+enabled component without resetting its history; `output_slew_config` returns
+its immutable configuration, or `None` if disabled.
+
+For independent use, `RateLimiter(config)` exposes `reset(value)`,
+`reachable(dt)`, `update(target, dt)`, `value`, and `configure(config)`.
+See the [output slew example](examples/output_slew.py).
 
 ## Development
 
