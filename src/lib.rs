@@ -2,6 +2,9 @@ use pidstack::{AntiWindup, ConfigError, Controller, ControllerConfig, Pid, PidCo
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 
+mod profile;
+use profile::{OptionalProfiler, PyProfileReference, PyTrapezoidalProfiler};
+
 fn invalid_config(error: ConfigError) -> PyErr {
     PyValueError::new_err(format!("invalid PID configuration: {error:?}"))
 }
@@ -208,26 +211,28 @@ impl PyPid {
     }
 }
 
-/// Controller with a held target and total command amplitude bounds.
+/// Controller with a held target, optional motion profiler and total command bounds.
 #[pyclass(name = "Controller", module = "pidstack")]
 struct PyController {
-    inner: Controller<f64>,
+    inner: Controller<f64, OptionalProfiler>,
 }
 
 #[pymethods]
 impl PyController {
     #[new]
-    #[pyo3(signature = (config=None, *, output_limits=(None, None), anti_windup=PyAntiWindup::None))]
+    #[pyo3(signature = (config=None, *, output_limits=(None, None), anti_windup=PyAntiWindup::None, profiler=None))]
     fn new(
         config: Option<PyRef<'_, PyPidConfig>>,
         output_limits: Limits,
         anti_windup: PyAntiWindup,
+        profiler: Option<PyRef<'_, PyTrapezoidalProfiler>>,
     ) -> PyResult<Self> {
         let inner = Controller::builder(ControllerConfig {
             pid: config_or_default(config),
             output_bounds: bounds(output_limits)?,
         })
         .anti_windup(anti_windup.into())
+        .profiler(OptionalProfiler::from_config(profiler.as_deref())?)
         .build()
         .map_err(invalid_config)?;
         Ok(Self { inner })
@@ -255,6 +260,25 @@ impl PyController {
         self.inner.target()
     }
 
+    /// Latest applied profile sample, or the scalar target in direct mode.
+    #[getter]
+    fn reference(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.inner.profiler().reference(py, self.inner.target())
+    }
+
+    /// Maximum velocity and acceleration, or None in direct mode.
+    #[getter]
+    fn profile_limits(&self) -> Option<(f64, f64)> {
+        self.inner.profiler().limits()
+    }
+
+    #[pyo3(signature = (*, max_velocity, max_acceleration))]
+    fn configure_profile(&mut self, max_velocity: f64, max_acceleration: f64) -> PyResult<()> {
+        self.inner
+            .profiler_mut()
+            .configure(max_velocity, max_acceleration)
+    }
+
     #[setter]
     fn set_target(&mut self, target: f64) -> PyResult<()> {
         finite(target, "target")?;
@@ -280,12 +304,24 @@ impl PyController {
             .map_err(invalid_config)
     }
 
-    #[pyo3(signature = (target, measurement, previous_output=0.0))]
-    fn reset(&mut self, target: f64, measurement: f64, previous_output: f64) -> PyResult<()> {
+    #[pyo3(signature = (target, measurement, previous_output=0.0, *, reference_velocity=0.0))]
+    fn reset(
+        &mut self,
+        target: f64,
+        measurement: f64,
+        previous_output: f64,
+        reference_velocity: f64,
+    ) -> PyResult<()> {
         finite(target, "target")?;
         finite(measurement, "measurement")?;
         finite(previous_output, "previous_output")?;
-        self.inner.reset(target, measurement, previous_output);
+        self.inner.profiler().validate_reset_velocity(reference_velocity)?;
+        self.inner.reset_with_reference_velocity(
+            target,
+            measurement,
+            previous_output,
+            reference_velocity,
+        );
         Ok(())
     }
 
@@ -294,6 +330,7 @@ impl PyController {
         positive_dt(dt)?;
         let mut next = self.inner;
         let output = checked_output(next.update(measurement, dt))?;
+        next.profiler().validate_reference()?;
         self.inner = next;
         Ok(output)
     }
@@ -303,6 +340,8 @@ impl PyController {
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyAntiWindup>()?;
     module.add_class::<PyPidConfig>()?;
+    module.add_class::<PyProfileReference>()?;
+    module.add_class::<PyTrapezoidalProfiler>()?;
     module.add_class::<PyPid>()?;
     module.add_class::<PyController>()?;
     Ok(())

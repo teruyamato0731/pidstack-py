@@ -37,10 +37,39 @@ arithmetic are required; invalid values are rejected before stepping.
 A nonfinite returned command raises `OverflowError`, but a finite saturated
 command is not proof that every intermediate is representable.
 
-This initial development version supports direct PID feedback, setpoint
-weights, derivative filtering, amplitude limits and partial-integration
-anti-windup. Motion profiling, output slew and feedforward will be added
-separately. See [first-order plant example](examples/first_order.py).
+This development version supports direct PID feedback, setpoint weights,
+derivative filtering, amplitude limits, partial-integration anti-windup,
+and trapezoidal/triangular motion profiling. Output slew and feedforward
+will be added separately. See [first-order plant example](examples/first_order.py).
+
+### Motion profiling
+
+```python
+from pidstack import Controller, PidConfig, TrapezoidalProfiler
+
+controller = Controller(
+    PidConfig(kp=2.0, ki=1.0),
+    profiler=TrapezoidalProfiler(max_velocity=1.0, max_acceleration=2.0),
+)
+controller.reset(target=0.0, measurement=0.0)
+controller.target = 3.0
+command = controller.update(measurement=0.0, dt=0.01)
+reference = controller.reference  # position, velocity, acceleration
+```
+
+The Controller copies only the supplied profiler's configuration and owns
+the profile state. Reset seeds its position from the measurement and its
+velocity from optional `reference_velocity` (default zero). Each update
+advances it once; reading `reference` does not advance it. Direct mode's
+reference is the scalar held target. Retune an active profile with
+`configure_profile(max_velocity=..., max_acceleration=...)`.
+
+For standalone profiling, call `TrapezoidalProfiler.reset(position, velocity)`
+and `update(goal, dt)` to receive an immutable `ProfileReference`.
+Limits must be finite and positive; reset speed must be within the limit.
+Invalid calls leave state unchanged. Finite returned samples are checked;
+representable intermediate arithmetic remains a caller precondition.
+See the [profile tracking example](examples/profile.py).
 
 ## Development
 

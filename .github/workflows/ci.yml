@@ -29,3 +29,4 @@ jobs:
         run: |
           python -m pytest -q
           python examples/first_order.py
+          python examples/profile.py
