@@ -1,1 +1,60 @@
-# pidstack-py
+<h1 align="center">pidstack-py</h1>
+
+<p align="center">
+  Python bindings for the <a href="https://github.com/teruyamato0731/pidstack-rs">pidstack</a> PID control library.
+</p>
+
+<p align="center">
+  <a href="https://github.com/teruyamato0731/pidstack-py/actions/workflows/ci.yml"><img src="https://github.com/teruyamato0731/pidstack-py/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-67ac09.svg" alt="MIT"></a>
+</p>
+
+## Usage
+
+```python
+from pidstack import Controller, PidConfig
+
+controller = Controller(
+    PidConfig(kp=2.0, ki=1.0, gamma=0.0),
+    output_limits=(-1.0, 1.0),
+    anti_windup="partial_integration",
+)
+controller.reset(target=0.0, measurement=0.0)
+controller.target = 1.0
+command = controller.update(measurement=0.5, dt=0.01)
+```
+
+`Pid` accepts the reference every update; `Controller` holds a target.
+Both delegate the control computation to pidstack-rs 0.1.0 using f64.
+Config objects are immutable. `configure` retunes gains without clearing
+history except where required by the Rust core; `reset` initializes history.
+A limit of `None` means unbounded on that side. Time is in seconds.
+Finite samples, positive finite periods and representable intermediate
+arithmetic are required; invalid values are rejected before stepping.
+A nonfinite returned command raises `OverflowError`, but a finite saturated
+command is not proof that every intermediate is representable.
+
+This initial development version supports direct PID feedback, setpoint
+weights, derivative filtering, amplitude limits and partial-integration
+anti-windup. Motion profiling, output slew and feedforward will be added
+separately. See [first-order plant example](examples/first_order.py).
+
+## Development
+
+Python 3.10+, Rust 1.95, and [uv](https://docs.astral.sh/uv/) are required.
+With mise:
+
+```sh
+mise trust
+mise install
+mise run setup
+mise run test
+uv run --locked python examples/first_order.py
+```
+
+Without mise, use rustup with the pinned `rust-toolchain.toml` and
+`uv sync --locked --group dev`. The package is not yet published on PyPI.
+
+## License
+
+[MIT](LICENSE).

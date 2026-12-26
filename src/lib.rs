@@ -1,0 +1,291 @@
+use pidstack::{AntiWindup, ConfigError, Controller, ControllerConfig, Pid, PidConfig, Range};
+use pyo3::exceptions::{PyOverflowError, PyValueError};
+use pyo3::prelude::*;
+
+fn invalid_config(error: ConfigError) -> PyErr {
+    PyValueError::new_err(format!("invalid PID configuration: {error:?}"))
+}
+
+fn finite(value: f64, name: &str) -> PyResult<()> {
+    if value.is_finite() {
+        Ok(())
+    } else {
+        Err(PyValueError::new_err(format!("{name} must be finite")))
+    }
+}
+
+fn positive_dt(dt: f64) -> PyResult<()> {
+    if dt.is_finite() && dt > 0.0 {
+        Ok(())
+    } else {
+        Err(PyValueError::new_err("dt must be positive and finite"))
+    }
+}
+
+fn mode(value: &str) -> PyResult<AntiWindup> {
+    match value {
+        "none" => Ok(AntiWindup::None),
+        "partial_integration" => Ok(AntiWindup::PartialIntegration),
+        _ => Err(PyValueError::new_err(
+            "anti_windup must be 'none' or 'partial_integration'",
+        )),
+    }
+}
+
+fn mode_name(value: AntiWindup) -> &'static str {
+    match value {
+        AntiWindup::None => "none",
+        AntiWindup::PartialIntegration => "partial_integration",
+    }
+}
+
+type Limits = (Option<f64>, Option<f64>);
+
+fn bounds(limits: Limits) -> PyResult<Range<f64>> {
+    Range::new(
+        limits.0.unwrap_or(f64::NEG_INFINITY),
+        limits.1.unwrap_or(f64::INFINITY),
+    )
+    .map_err(invalid_config)
+}
+
+fn limits(bounds: Range<f64>) -> Limits {
+    (
+        bounds.lower().is_finite().then_some(bounds.lower()),
+        bounds.upper().is_finite().then_some(bounds.upper()),
+    )
+}
+
+fn checked_output(value: f64) -> PyResult<f64> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(PyOverflowError::new_err(
+            "PID command is not finite; intermediate calculations must be representable",
+        ))
+    }
+}
+
+/// Immutable numeric configuration for a two-degree-of-freedom PID.
+#[pyclass(name = "PidConfig", module = "pidstack", frozen)]
+#[derive(Clone, Copy)]
+struct PyPidConfig {
+    inner: PidConfig<f64>,
+}
+
+#[pymethods]
+impl PyPidConfig {
+    #[new]
+    #[pyo3(signature = (*, kp=0.0, ki=0.0, kd=0.0, beta=1.0, gamma=1.0, tau_d=0.0))]
+    fn new(kp: f64, ki: f64, kd: f64, beta: f64, gamma: f64, tau_d: f64) -> PyResult<Self> {
+        let inner = PidConfig {
+            kp,
+            ki,
+            kd,
+            beta,
+            gamma,
+            tau_d,
+        };
+        inner.validate().map_err(invalid_config)?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn kp(&self) -> f64 {
+        self.inner.kp
+    }
+
+    #[getter]
+    fn ki(&self) -> f64 {
+        self.inner.ki
+    }
+
+    #[getter]
+    fn kd(&self) -> f64 {
+        self.inner.kd
+    }
+
+    #[getter]
+    fn beta(&self) -> f64 {
+        self.inner.beta
+    }
+
+    #[getter]
+    fn gamma(&self) -> f64 {
+        self.inner.gamma
+    }
+
+    #[getter]
+    fn tau_d(&self) -> f64 {
+        self.inner.tau_d
+    }
+
+    fn __repr__(&self) -> String {
+        let c = self.inner;
+        format!(
+            "PidConfig(kp={:?}, ki={:?}, kd={:?}, beta={:?}, gamma={:?}, tau_d={:?})",
+            c.kp, c.ki, c.kd, c.beta, c.gamma, c.tau_d
+        )
+    }
+}
+
+fn config_or_default(config: Option<PyRef<'_, PyPidConfig>>) -> PidConfig<f64> {
+    config.map_or_else(PidConfig::default, |c| c.inner)
+}
+
+/// Feedback with a reference supplied at each update.
+#[pyclass(name = "Pid", module = "pidstack")]
+struct PyPid {
+    inner: Pid<f64>,
+}
+
+#[pymethods]
+impl PyPid {
+    #[new]
+    #[pyo3(signature = (config=None, *, anti_windup="none"))]
+    fn new(config: Option<PyRef<'_, PyPidConfig>>, anti_windup: &str) -> PyResult<Self> {
+        let inner = Pid::with_anti_windup(config_or_default(config), mode(anti_windup)?)
+            .map_err(invalid_config)?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn config(&self) -> PyPidConfig {
+        PyPidConfig {
+            inner: self.inner.config(),
+        }
+    }
+
+    #[getter]
+    fn anti_windup(&self) -> &'static str {
+        mode_name(self.inner.anti_windup())
+    }
+
+    fn configure(&mut self, config: PyRef<'_, PyPidConfig>) -> PyResult<()> {
+        self.inner.configure(config.inner).map_err(invalid_config)
+    }
+
+    fn reset(&mut self, target: f64, measurement: f64) -> PyResult<()> {
+        finite(target, "target")?;
+        finite(measurement, "measurement")?;
+        self.inner.reset(target, measurement);
+        Ok(())
+    }
+
+    #[pyo3(signature = (target, measurement, dt, *, output_limits=(None, None)))]
+    fn update(
+        &mut self,
+        target: f64,
+        measurement: f64,
+        dt: f64,
+        output_limits: Limits,
+    ) -> PyResult<f64> {
+        finite(target, "target")?;
+        finite(measurement, "measurement")?;
+        positive_dt(dt)?;
+        let bounds = bounds(output_limits)?;
+        let mut next = self.inner;
+        let output = checked_output(next.update_bounded(target, measurement, dt, bounds))?;
+        self.inner = next;
+        Ok(output)
+    }
+}
+
+/// Controller with a held target and total command amplitude bounds.
+#[pyclass(name = "Controller", module = "pidstack")]
+struct PyController {
+    inner: Controller<f64>,
+}
+
+#[pymethods]
+impl PyController {
+    #[new]
+    #[pyo3(signature = (config=None, *, output_limits=(None, None), anti_windup="none"))]
+    fn new(
+        config: Option<PyRef<'_, PyPidConfig>>,
+        output_limits: Limits,
+        anti_windup: &str,
+    ) -> PyResult<Self> {
+        let inner = Controller::builder(ControllerConfig {
+            pid: config_or_default(config),
+            output_bounds: bounds(output_limits)?,
+        })
+        .anti_windup(mode(anti_windup)?)
+        .build()
+        .map_err(invalid_config)?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn config(&self) -> PyPidConfig {
+        PyPidConfig {
+            inner: self.inner.config().pid,
+        }
+    }
+
+    #[getter]
+    fn output_limits(&self) -> Limits {
+        limits(self.inner.config().output_bounds)
+    }
+
+    #[getter]
+    fn anti_windup(&self) -> &'static str {
+        mode_name(self.inner.anti_windup())
+    }
+
+    #[getter]
+    fn target(&self) -> f64 {
+        self.inner.target()
+    }
+
+    #[setter]
+    fn set_target(&mut self, target: f64) -> PyResult<()> {
+        finite(target, "target")?;
+        self.inner.set_target(target);
+        Ok(())
+    }
+
+    #[pyo3(signature = (config, *, output_limits=None))]
+    fn configure(
+        &mut self,
+        config: PyRef<'_, PyPidConfig>,
+        output_limits: Option<Limits>,
+    ) -> PyResult<()> {
+        let output_bounds = match output_limits {
+            Some(limits) => bounds(limits)?,
+            None => self.inner.config().output_bounds,
+        };
+        self.inner
+            .configure(ControllerConfig {
+                pid: config.inner,
+                output_bounds,
+            })
+            .map_err(invalid_config)
+    }
+
+    #[pyo3(signature = (target, measurement, previous_output=0.0))]
+    fn reset(&mut self, target: f64, measurement: f64, previous_output: f64) -> PyResult<()> {
+        finite(target, "target")?;
+        finite(measurement, "measurement")?;
+        finite(previous_output, "previous_output")?;
+        self.inner.reset(target, measurement, previous_output);
+        Ok(())
+    }
+
+    fn update(&mut self, measurement: f64, dt: f64) -> PyResult<f64> {
+        finite(measurement, "measurement")?;
+        positive_dt(dt)?;
+        let mut next = self.inner;
+        let output = checked_output(next.update(measurement, dt))?;
+        self.inner = next;
+        Ok(output)
+    }
+}
+
+#[pymodule]
+fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<PyPidConfig>()?;
+    module.add_class::<PyPid>()?;
+    module.add_class::<PyController>()?;
+    Ok(())
+}

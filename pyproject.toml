@@ -1,0 +1,28 @@
+[build-system]
+requires = ["maturin==1.17.1"]
+build-backend = "maturin"
+
+[project]
+name = "pidstack"
+version = "0.1.0"
+description = "Python bindings for the pidstack Rust PID control library"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+keywords = ["pid", "control", "robotics", "simulation"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering",
+]
+
+[project.urls]
+Repository = "https://github.com/teruyamato0731/pidstack-py"
+"Rust core" = "https://github.com/teruyamato0731/pidstack-rs"
+
+[dependency-groups]
+dev = ["maturin==1.17.1", "pytest==9.0.3"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "pidstack._native"
