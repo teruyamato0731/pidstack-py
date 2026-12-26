@@ -1,0 +1,10 @@
+[settings]
+idiomatic_version_file_enable_tools = ["rust"]
+
+[tasks.setup]
+description = "Install the development environment"
+run = "uv sync --locked --group dev"
+
+[tasks.test]
+description = "Run Python tests"
+run = "uv run --locked --group dev pytest"
