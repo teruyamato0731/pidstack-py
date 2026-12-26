@@ -154,7 +154,7 @@ uv run --locked python examples/first_order.py
 ```
 
 Without mise, use rustup with the pinned `rust-toolchain.toml` and
-`uv sync --locked --group dev`. The package is not yet published on PyPI.
+`uv sync --locked --group dev`. The package is not yet published on PyPI. See [distribution verification](docs/distribution.md) for wheel and source-archive checks.
 
 ## License
 
