@@ -2,9 +2,13 @@ use pidstack::{
     AntiWindup, ConfigError, Controller, ControllerConfig, NoFeedforward, Pid, PidConfig, Range,
     RateLimiter,
 };
+use pyo3::PyTraverseError;
 use pyo3::exceptions::{PyOverflowError, PyValueError};
+use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 
+mod feedforward;
+use feedforward::PythonFeedforward;
 mod profile;
 use profile::{OptionalProfiler, PyProfileReference, PyTrapezoidalProfiler};
 mod slew;
@@ -216,12 +220,32 @@ impl PyPid {
     }
 }
 
-// OutputSlew is sealed by the Rust library. Python chooses between just two
-// controller types at runtime; OptionalProfiler keeps the reference axis shared.
-#[derive(Clone, Copy)]
+// The Rust core statically distinguishes enabled/disabled FF and slew.
+// OptionalProfiler keeps the reference axis shared; no control math is duplicated.
+#[derive(Clone)]
 enum ControllerState {
     NoSlew(Controller<f64, OptionalProfiler>),
     Slew(Controller<f64, OptionalProfiler, NoFeedforward, RateLimiter<f64>>),
+    Feedforward(Controller<f64, OptionalProfiler, PythonFeedforward>),
+    FeedforwardSlew(Controller<f64, OptionalProfiler, PythonFeedforward, RateLimiter<f64>>),
+}
+
+impl ControllerState {
+    fn python_feedforward(&self) -> Option<&PythonFeedforward> {
+        match self {
+            Self::Feedforward(controller) => Some(controller.feedforward()),
+            Self::FeedforwardSlew(controller) => Some(controller.feedforward()),
+            _ => None,
+        }
+    }
+
+    fn python_feedforward_mut(&mut self) -> Option<&mut PythonFeedforward> {
+        match self {
+            Self::Feedforward(controller) => Some(controller.feedforward_mut()),
+            Self::FeedforwardSlew(controller) => Some(controller.feedforward_mut()),
+            _ => None,
+        }
+    }
 }
 
 macro_rules! controller_call {
@@ -229,11 +253,13 @@ macro_rules! controller_call {
         match $state {
             ControllerState::NoSlew(controller) => controller.$method($($args),*),
             ControllerState::Slew(controller) => controller.$method($($args),*),
+            ControllerState::Feedforward(controller) => controller.$method($($args),*),
+            ControllerState::FeedforwardSlew(controller) => controller.$method($($args),*),
         }
     };
 }
 
-/// Controller with a held target, optional motion profile and command slew.
+/// Controller with a held target, optional motion profile, feedforward and command slew.
 #[pyclass(name = "Controller", module = "pidstack")]
 struct PyController {
     inner: ControllerState,
@@ -242,13 +268,15 @@ struct PyController {
 #[pymethods]
 impl PyController {
     #[new]
-    #[pyo3(signature = (config=None, *, output_limits=(None, None), anti_windup=PyAntiWindup::None, profiler=None, output_slew=None))]
+    #[pyo3(signature = (config=None, *, output_limits=(None, None), anti_windup=PyAntiWindup::None, profiler=None, output_slew=None, feedforward=None))]
     fn new(
+        py: Python<'_>,
         config: Option<PyRef<'_, PyPidConfig>>,
         output_limits: Limits,
         anti_windup: PyAntiWindup,
         profiler: Option<PyRef<'_, PyTrapezoidalProfiler>>,
         output_slew: Option<PyRef<'_, PyRateLimiterConfig>>,
+        feedforward: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         let builder = Controller::builder(ControllerConfig {
             pid: config_or_default(config),
@@ -256,10 +284,24 @@ impl PyController {
         })
         .anti_windup(anti_windup.into())
         .profiler(OptionalProfiler::from_config(profiler.as_deref())?);
-        let inner = match output_slew {
-            None => ControllerState::NoSlew(builder.build().map_err(invalid_config)?),
-            Some(config) => ControllerState::Slew(
+        let inner = match (feedforward, output_slew) {
+            (None, None) => ControllerState::NoSlew(builder.build().map_err(invalid_config)?),
+            (None, Some(config)) => ControllerState::Slew(
                 builder
+                    .output_slew(config.inner)
+                    .map_err(invalid_config)?
+                    .build()
+                    .map_err(invalid_config)?,
+            ),
+            (Some(callback), None) => ControllerState::Feedforward(
+                builder
+                    .feedforward(PythonFeedforward::new(py, callback)?)
+                    .build()
+                    .map_err(invalid_config)?,
+            ),
+            (Some(callback), Some(config)) => ControllerState::FeedforwardSlew(
+                builder
+                    .feedforward(PythonFeedforward::new(py, callback)?)
                     .output_slew(config.inner)
                     .map_err(invalid_config)?
                     .build()
@@ -312,17 +354,23 @@ impl PyController {
     #[getter]
     fn output_slew_config(&self) -> Option<PyRateLimiterConfig> {
         match &self.inner {
-            ControllerState::NoSlew(_) => None,
+            ControllerState::NoSlew(_) | ControllerState::Feedforward(_) => None,
             ControllerState::Slew(controller) => Some(controller.output_slew_config().into()),
+            ControllerState::FeedforwardSlew(controller) => {
+                Some(controller.output_slew_config().into())
+            }
         }
     }
 
     fn configure_output_slew(&mut self, config: PyRef<'_, PyRateLimiterConfig>) -> PyResult<()> {
         match &mut self.inner {
-            ControllerState::NoSlew(_) => {
+            ControllerState::NoSlew(_) | ControllerState::Feedforward(_) => {
                 Err(PyValueError::new_err("controller has no output slew"))
             }
             ControllerState::Slew(controller) => controller
+                .configure_output_slew(config.inner)
+                .map_err(invalid_config),
+            ControllerState::FeedforwardSlew(controller) => controller
                 .configure_output_slew(config.inner)
                 .map_err(invalid_config),
         }
@@ -382,11 +430,34 @@ impl PyController {
     fn update(&mut self, measurement: f64, dt: f64) -> PyResult<f64> {
         finite(measurement, "measurement")?;
         positive_dt(dt)?;
-        let mut next = self.inner;
-        let output = checked_output(controller_call!(&mut next, update, measurement, dt))?;
+        let mut next = self.inner.clone();
+        let output = controller_call!(&mut next, update, measurement, dt);
+        if let Some(error) = next.python_feedforward_mut().and_then(|ff| ff.error.take()) {
+            return Err(error);
+        }
+        let output = checked_output(output)?;
         controller_call!(&next, profiler).validate_reference()?;
         self.inner = next;
         Ok(output)
+    }
+
+    // A callable can capture its own Controller. Expose the Python reference
+    // to the GC and release it on cycle collection.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        if let Some(callback) = self
+            .inner
+            .python_feedforward()
+            .and_then(|ff| ff.callback.as_ref())
+        {
+            visit.call(callback.as_ref())?;
+        }
+        Ok(())
+    }
+
+    fn __clear__(&mut self) {
+        if let Some(ff) = self.inner.python_feedforward_mut() {
+            ff.callback = None;
+        }
     }
 }
 

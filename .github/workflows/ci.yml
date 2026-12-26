@@ -31,3 +31,4 @@ jobs:
           python examples/first_order.py
           python examples/profile.py
           python examples/output_slew.py
+          python examples/feedforward.py
