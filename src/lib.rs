@@ -315,7 +315,9 @@ impl PyController {
         finite(target, "target")?;
         finite(measurement, "measurement")?;
         finite(previous_output, "previous_output")?;
-        self.inner.profiler().validate_reset_velocity(reference_velocity)?;
+        self.inner
+            .profiler()
+            .validate_reset_velocity(reference_velocity)?;
         self.inner.reset_with_reference_velocity(
             target,
             measurement,

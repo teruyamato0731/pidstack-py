@@ -27,9 +27,13 @@ fn velocity_within_limit(velocity: f64, max_velocity: f64) -> PyResult<()> {
 }
 
 fn checked_sample(reference: Sample) -> PyResult<Sample> {
-    if [reference.position, reference.velocity, reference.acceleration]
-        .into_iter()
-        .all(f64::is_finite)
+    if [
+        reference.position,
+        reference.velocity,
+        reference.acceleration,
+    ]
+    .into_iter()
+    .all(f64::is_finite)
     {
         Ok(reference)
     } else {
