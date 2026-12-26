@@ -1,4 +1,5 @@
-from typing import ClassVar, final
+from collections.abc import Callable
+from typing import ClassVar, final, overload
 
 @final
 class AntiWindup:
@@ -78,11 +79,29 @@ class RateLimiter:
     def update(self, target: float, dt: float) -> float: ...
 
 class Controller:
+    @overload
+    def __init__(
+        self, config: PidConfig | None = None, *, output_limits: Limits = (None, None),
+        anti_windup: AntiWindup = AntiWindup.NONE,
+        profiler: None = None,
+        output_slew: RateLimiterConfig | None = None,
+        feedforward: Callable[[float, float], float] | None = None,
+    ) -> None: ...
+    @overload
+    def __init__(
+        self, config: PidConfig | None = None, *, output_limits: Limits = (None, None),
+        anti_windup: AntiWindup = AntiWindup.NONE,
+        profiler: TrapezoidalProfiler,
+        output_slew: RateLimiterConfig | None = None,
+        feedforward: Callable[[ProfileReference, float], float] | None = None,
+    ) -> None: ...
+    @overload
     def __init__(
         self, config: PidConfig | None = None, *, output_limits: Limits = (None, None),
         anti_windup: AntiWindup = AntiWindup.NONE,
         profiler: TrapezoidalProfiler | None = None,
         output_slew: RateLimiterConfig | None = None,
+        feedforward: None = None,
     ) -> None: ...
     @property
     def config(self) -> PidConfig: ...

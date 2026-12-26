@@ -39,8 +39,8 @@ command is not proof that every intermediate is representable.
 
 This development version supports direct PID feedback, setpoint weights,
 derivative filtering, amplitude limits, partial-integration anti-windup,
-trapezoidal/triangular motion profiling, and output slew limiting. Feedforward
-will be added separately. See [first-order plant example](examples/first_order.py).
+trapezoidal/triangular motion profiling, output slew limiting, and
+user-defined feedforward. See [first-order plant example](examples/first_order.py).
 
 ### Motion profiling
 
@@ -99,6 +99,46 @@ its immutable configuration, or `None` if disabled.
 For independent use, `RateLimiter(config)` exposes `reset(value)`,
 `reachable(dt)`, `update(target, dt)`, `value`, and `configure(config)`.
 See the [output slew example](examples/output_slew.py).
+
+### Feedforward
+
+Direct control accepts a callable `feedforward(target, dt)`:
+
+```python
+from pidstack import Controller, PidConfig
+
+controller = Controller(PidConfig(kp=2.0), feedforward=lambda target, dt: target)
+controller.target = 1.0
+command = controller.update(measurement=0.5, dt=0.01)
+```
+
+With a motion profiler, the first argument is the immutable
+`ProfileReference` from that update (position, velocity, acceleration).
+For example, the nominal inverse of a first-order unit-gain plant:
+
+```python
+from pidstack import Controller, PidConfig, ProfileReference, TrapezoidalProfiler
+
+def ff(reference: ProfileReference, dt: float) -> float:
+    return reference.position + 0.4 * reference.velocity
+
+controller = Controller(
+    PidConfig(kp=2.0, ki=1.0),
+    profiler=TrapezoidalProfiler(max_velocity=1.0, max_acceleration=2.0),
+    feedforward=ff,
+    output_limits=(-3.0, 3.0),
+)
+```
+
+The actual Rust Controller invokes the callback once per update that reaches
+feedforward evaluation, including an attempt that raises. Its finite numeric return value is added to feedback
+before the total-output amplitude and slew limits. It is not called by
+`reset` or by reading properties. Omitting it keeps the native disabled
+feedforward path. Callback exceptions propagate unchanged; on a failed
+update the Rust PID, profiler and slew state remain unchanged, but side
+effects inside Python code cannot be undone. The callable may hold its own
+state, but must not access or update the same Controller during the callback.
+See [the feedforward tracking example](examples/feedforward.py).
 
 ## Development
 
