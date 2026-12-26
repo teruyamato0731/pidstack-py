@@ -294,8 +294,7 @@ impl PyController {
     /// Latest applied profile sample, or the scalar target in direct mode.
     #[getter]
     fn reference(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        controller_call!(&self.inner, profiler)
-            .reference(py, controller_call!(&self.inner, target))
+        controller_call!(&self.inner, profiler).reference(py, controller_call!(&self.inner, target))
     }
 
     /// Maximum velocity and acceleration, or None in direct mode.
@@ -320,7 +319,9 @@ impl PyController {
 
     fn configure_output_slew(&mut self, config: PyRef<'_, PyRateLimiterConfig>) -> PyResult<()> {
         match &mut self.inner {
-            ControllerState::NoSlew(_) => Err(PyValueError::new_err("controller has no output slew")),
+            ControllerState::NoSlew(_) => {
+                Err(PyValueError::new_err("controller has no output slew"))
+            }
             ControllerState::Slew(controller) => controller
                 .configure_output_slew(config.inner)
                 .map_err(invalid_config),
