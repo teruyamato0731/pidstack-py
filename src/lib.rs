@@ -2,8 +2,8 @@ use pidstack::{
     AntiWindup, ConfigError, Controller, ControllerConfig, NoFeedforward, Pid, PidConfig, Range,
     RateLimiter,
 };
-use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::PyTraverseError;
+use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::gc::PyVisit;
 use pyo3::prelude::*;
 

@@ -56,7 +56,9 @@ impl Feedforward<f64, ReferenceValue> for PythonFeedforward {
             if value.is_finite() {
                 Ok(value)
             } else {
-                Err(PyOverflowError::new_err("feedforward command is not finite"))
+                Err(PyOverflowError::new_err(
+                    "feedforward command is not finite",
+                ))
             }
         });
         match result {
