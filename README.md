@@ -6,8 +6,25 @@
 
 <p align="center">
   <a href="https://github.com/teruyamato0731/pidstack-py/actions/workflows/ci.yml"><img src="https://github.com/teruyamato0731/pidstack-py/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://pypi.org/project/pidstack/"><img src="https://img.shields.io/pypi/v/pidstack" alt="PyPI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-67ac09.svg" alt="MIT"></a>
 </p>
+
+## Installation
+
+```sh
+pip install pidstack
+```
+
+Or, in a project managed with uv:
+
+```sh
+uv add pidstack
+```
+
+[PyPI](https://pypi.org/project/pidstack/) provides CPython 3.10+ wheels
+for Linux and macOS (x86_64 and ARM64) and Windows (x86_64).
+Installing a supported wheel does not require Rust.
 
 ## Usage
 
@@ -37,7 +54,7 @@ arithmetic are required; invalid values are rejected before stepping.
 A nonfinite returned command raises `OverflowError`, but a finite saturated
 command is not proof that every intermediate is representable.
 
-This development version supports direct PID feedback, setpoint weights,
+pidstack supports direct PID feedback, setpoint weights,
 derivative filtering, amplitude limits, partial-integration anti-windup,
 trapezoidal/triangular motion profiling, output slew limiting, and
 user-defined feedforward. See [first-order plant example](examples/first_order.py).
@@ -154,7 +171,7 @@ uv run --locked python examples/first_order.py
 ```
 
 Without mise, use rustup with the pinned `rust-toolchain.toml` and
-`uv sync --locked --group dev`. The package is not yet published on PyPI. See [distribution verification](docs/distribution.md) for wheel and source-archive checks.
+`uv sync --locked --group dev`. See [distribution verification](docs/distribution.md) for wheel and source-archive checks.
 
 ## License
 
