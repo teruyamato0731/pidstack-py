@@ -21,10 +21,11 @@ def check(directory: Path) -> None:
     }
     platforms = set()
     root = f"{prefix}.dist-info/"
+    license_files = set(project["license-files"])
     required = {
         "pidstack/__init__.py", "pidstack/_native.pyi", "pidstack/py.typed",
-        root + "METADATA", root + "WHEEL", root + "licenses/LICENSE",
-    }
+        root + "METADATA", root + "WHEEL",
+    } | {root + "licenses/" + name for name in license_files}
     if len(wheels) != len(expected_platforms):
         raise ValueError(f"expected {len(expected_platforms)} wheels, got {len(wheels)}")
     for path in wheels:
@@ -39,6 +40,13 @@ def check(directory: Path) -> None:
             names = set(archive.namelist())
             if missing := required - names:
                 raise ValueError(f"{path.name} missing {missing}")
+            native_files = {
+                candidate for candidate in names
+                if re.search(r"\.(?:so(?:\..*)?|dylib|dll|pyd)$", candidate, re.IGNORECASE)
+            }
+            if (len(native_files) != 1 or
+                    not next(iter(native_files)).startswith("pidstack/_native.")):
+                raise ValueError(f"unexpected bundled native libraries: {path.name}: {native_files}")
             if archive.testzip() is not None:
                 raise ValueError(f"corrupt wheel {path.name}")
             metadata = BytesParser().parsebytes(archive.read(root + "METADATA"))
@@ -51,8 +59,13 @@ def check(directory: Path) -> None:
                 raise ValueError(f"unexpected runtime dependency: {path.name}")
             if tags != [f"cp310-abi3-{platform}"]:
                 raise ValueError(f"unexpected wheel tags: {tags}")
-            if archive.read(root + "licenses/LICENSE").replace(b"\r\n", b"\n") != Path("LICENSE").read_bytes().replace(b"\r\n", b"\n"):
-                raise ValueError(f"license mismatch: {path.name}")
+            if set(metadata.get_all("License-File") or []) != license_files:
+                raise ValueError(f"license metadata mismatch: {path.name}")
+            for license_file in license_files:
+                expected = Path(license_file).read_bytes().replace(b"\r\n", b"\n")
+                actual = archive.read(root + "licenses/" + license_file).replace(b"\r\n", b"\n")
+                if actual != expected:
+                    raise ValueError(f"license mismatch: {path.name}: {license_file}")
     if platforms != expected_platforms:
         raise ValueError(f"platforms differ: {platforms}")
     sdists = sorted(directory.glob("*.tar.gz"))
@@ -60,16 +73,22 @@ def check(directory: Path) -> None:
         raise ValueError("source distribution missing or unexpected")
     with tarfile.open(sdists[0], "r:gz") as archive:
         names = set(archive.getnames())
-        for source in (
+        info = archive.extractfile(f"{prefix}/PKG-INFO")
+        if info is None:
+            raise ValueError("missing source distribution metadata")
+        metadata = BytesParser().parsebytes(info.read())
+        if set(metadata.get_all("License-File") or []) != license_files:
+            raise ValueError("source distribution license metadata mismatch")
+        for source in {
             "Cargo.toml", "Cargo.lock", "pyproject.toml", "README.md", "LICENSE",
             "src/lib.rs", "src/profile.rs", "src/slew.rs", "src/feedforward.rs",
             "python/pidstack/__init__.py", "python/pidstack/_native.pyi",
             "python/pidstack/py.typed",
-        ):
+        } | license_files:
             member = f"{prefix}/{source}"
             if member not in names:
                 raise ValueError(f"source distribution missing {source}")
-            if source in ("Cargo.lock", "LICENSE"):
+            if source == "Cargo.lock" or source in license_files:
                 fp = archive.extractfile(member)
                 if fp is None or fp.read() != Path(source).read_bytes():
                     raise ValueError(f"source distribution differs: {source}")
