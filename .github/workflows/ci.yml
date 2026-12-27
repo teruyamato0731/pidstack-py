@@ -16,15 +16,20 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.9"
+          require-checksums: true
+          enable-cache: false
       - name: Rust checks
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
       - name: Build and install extension
         run: |
-          python -m pip install maturin==1.17.1 pytest==9.0.3
+          uv pip install --system maturin==1.17.1 pytest==9.0.3
           maturin build --locked --release --interpreter python
-          python -m pip install target/wheels/*.whl
+          uv pip install --system --no-index --no-deps --find-links target/wheels pidstack
       - name: Test installed wheel
         run: |
           python -m pytest -q
