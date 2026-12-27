@@ -110,6 +110,7 @@ jobs:
           merge-multiple: true
       - name: Check distribution metadata and record checksums
         run: |
+          sha256sum -c third-party/SHA256SUMS
           uvx --from twine==7.0.0 twine check --strict dist/*.whl dist/*.tar.gz
           uv run --active --no-project python scripts/check_distribution.py dist
           git rev-parse HEAD > dist/source-commit
