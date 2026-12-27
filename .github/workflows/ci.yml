@@ -28,12 +28,12 @@ jobs:
       - name: Build and install extension
         run: |
           uv pip install maturin==1.17.1 pytest==9.0.3
-          maturin build --locked --release --interpreter python
+          uv run --active --no-project maturin build --locked --release --interpreter python
           uv pip install --no-index --no-deps --find-links target/wheels pidstack
       - name: Test installed wheel
         run: |
-          python -m pytest -q
-          python examples/first_order.py
-          python examples/profile.py
-          python examples/output_slew.py
-          python examples/feedforward.py
+          uv run --active --no-project python -m pytest -q
+          uv run --active --no-project python examples/first_order.py
+          uv run --active --no-project python examples/profile.py
+          uv run --active --no-project python examples/output_slew.py
+          uv run --active --no-project python examples/feedforward.py
