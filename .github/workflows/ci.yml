@@ -27,7 +27,7 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
       - name: Build and install extension
         run: |
-          uv pip install maturin==1.17.1 pytest==9.0.3
+          uv sync --locked --active --no-install-project
           uv run --active --no-project maturin build --locked --release --interpreter python
           uv pip install --no-index --no-deps --find-links target/wheels pidstack
       - name: Test installed wheel
