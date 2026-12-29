@@ -41,7 +41,7 @@ fn checked_sample(reference: Sample) -> PyResult<Sample> {
     }
 }
 
-/// Immutable sampled motion reference.
+/// Immutable sampled motion reference with position, velocity and acceleration.
 #[pyclass(name = "ProfileReference", module = "pidstack", frozen)]
 #[derive(Clone, Copy)]
 pub(super) struct PyProfileReference {
@@ -74,6 +74,9 @@ impl PyProfileReference {
 }
 
 /// Independent trapezoidal/triangular motion reference generator.
+///
+/// Limits are positive and finite, expressed in position units per second
+/// and per second squared. Reset the initial state before tracking a goal.
 #[pyclass(name = "TrapezoidalProfiler", module = "pidstack")]
 pub(super) struct PyTrapezoidalProfiler {
     inner: Profile,
@@ -88,21 +91,25 @@ impl PyTrapezoidalProfiler {
         Ok(Self { inner })
     }
 
+    /// Configured velocity magnitude limit.
     #[getter]
     fn max_velocity(&self) -> f64 {
         self.inner.config().max_velocity
     }
 
+    /// Configured acceleration magnitude limit.
     #[getter]
     fn max_acceleration(&self) -> f64 {
         self.inner.config().max_acceleration
     }
 
+    /// Latest sampled reference; reading it does not advance the profile.
     #[getter]
     fn reference(&self) -> PyProfileReference {
         self.inner.reference().into()
     }
 
+    /// Retune the velocity and acceleration limits without stepping.
     #[pyo3(signature = (*, max_velocity, max_acceleration))]
     fn configure(&mut self, max_velocity: f64, max_acceleration: f64) -> PyResult<()> {
         self.inner
@@ -110,6 +117,7 @@ impl PyTrapezoidalProfiler {
             .map_err(invalid_config)
     }
 
+    /// Initialize the profile to a finite position and velocity within the limit.
     #[pyo3(signature = (position, velocity=0.0))]
     fn reset(&mut self, position: f64, velocity: f64) -> PyResult<()> {
         finite(position, "position")?;
@@ -118,6 +126,8 @@ impl PyTrapezoidalProfiler {
         Ok(())
     }
 
+    /// Advance once toward a finite goal over positive finite dt (seconds).
+    /// Return the new immutable ProfileReference; invalid calls do not advance it.
     fn update(&mut self, goal: f64, dt: f64) -> PyResult<PyProfileReference> {
         finite(goal, "goal")?;
         positive_dt(dt)?;
