@@ -1,6 +1,6 @@
 [package]
 name = "pidstack-py"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -11,5 +11,5 @@ name = "_native"
 crate-type = ["cdylib"]
 
 [dependencies]
-pidstack = "=0.1.0"
+pidstack = "=0.2.0"
 pyo3 = { version = "=0.30.1", features = ["extension-module", "abi3-py310"] }

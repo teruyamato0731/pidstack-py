@@ -42,7 +42,7 @@ command = controller.update(measurement=0.5, dt=0.01)
 ```
 
 `Pid` accepts the reference every update; `Controller` holds a target.
-Both delegate the control computation to pidstack-rs 0.1.0 using f64.
+Both delegate the control computation to pidstack-rs 0.2.0 using f64.
 Choose the anti-windup mode with `AntiWindup.NONE` (default) or
 `AntiWindup.PARTIAL_INTEGRATION`; strings and integers are not accepted.
 The mode is a native immutable enum value; compare values using `==`.
@@ -156,6 +156,65 @@ update the Rust PID, profiler and slew state remain unchanged, but side
 effects inside Python code cannot be undone. The callable may hold its own
 state, but must not access or update the same Controller during the callback.
 See [the feedforward tracking example](examples/feedforward.py).
+
+### Inspecting the actual control terms
+
+Use `update_with_terms` **instead of** `update` to advance the controller
+once and return an immutable `ControlTerms` snapshot of the actual Rust
+calculation. `Pid.update_with_terms(target, measurement, dt, output_limits=...)`
+also supports this API with the same arguments as its scalar counterpart.
+
+```python
+from pidstack import AntiWindup, Controller, PidConfig
+
+controller = Controller(
+    PidConfig(kp=2.0, ki=1.0, gamma=0.0),
+    anti_windup=AntiWindup.PARTIAL_INTEGRATION,
+    output_limits=(-1.0, 1.0),
+)
+controller.target = 2.0
+terms = controller.update_with_terms(measurement=0.0, dt=0.01)
+command = terms.output  # Actual command to apply to the plant.
+print(terms.proportional, terms.integral, terms.unclamped_output)
+```
+
+- `proportional`, `integral`, `derivative`: actual weighted P/I/D
+  contributions. The integral is the adopted value **after** anti-windup.
+- `feedforward`: raw feedforward contribution, or `None` when disabled
+  (a callback returning zero produces `0.0`).
+- `unclamped_output`: the total command after anti-windup and before the
+  final clamp, not a hypothetical command with unrestricted integration.
+- `output`: the actual adopted command, also returned by scalar `update`.
+- `effective_bounds`: the bounds used for anti-windup and clipping,
+  including slew and amplitude priority; `None` represents an unbounded endpoint.
+
+The snapshot does not advance on property reads. Do not call both update
+methods for the same cycle. Invalid input is rejected as before; unlike the
+scalar API, the diagnostic API also raises `OverflowError` for nonfinite
+returned contributions or unclamped output, even when the clipped command
+would have been finite. Native state is not committed on failure. This does not
+validate every intermediate arithmetic result; the numerical preconditions
+still apply. Feedforward is called once and its side effects cannot be undone.
+
+[Control terms experiment](examples/control_terms.py) compares integral
+windup with and without partial integration for a step-and-return reference
+with saturation. Run with `--csv` to export both experiments:
+
+```sh
+uv run --locked python examples/control_terms.py --csv > control_terms.csv
+```
+
+For example, in a notebook with pandas and matplotlib installed separately:
+
+```python
+import pandas as pd
+
+df = pd.read_csv("control_terms.csv")
+ax = df.pivot(index="time", columns="anti_windup", values="integral").plot()
+ax.set(xlabel="Time [s]", ylabel="Integral contribution")
+```
+
+Neither plotting package is a pidstack dependency.
 
 ## Development
 
