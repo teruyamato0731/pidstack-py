@@ -13,6 +13,8 @@ mod profile;
 use profile::{OptionalProfiler, PyProfileReference, PyTrapezoidalProfiler};
 mod slew;
 use slew::{PyRateLimiter, PyRateLimiterConfig};
+mod terms;
+use terms::PyControlTerms;
 
 fn invalid_config(error: ConfigError) -> PyErr {
     PyValueError::new_err(format!("invalid pidstack configuration: {error:?}"))
@@ -241,6 +243,33 @@ impl PyPid {
         let output = checked_output(next.update_bounded(target, measurement, dt, bounds))?;
         self.inner = next;
         Ok(output)
+    }
+
+    /// Advance feedback once, returning the actual terms and bounded command.
+    /// Like update, output_limits is (lower, upper), with None for unbounded.
+    /// Nonfinite returned contributions or command raise OverflowError without
+    /// committing the native state.
+    #[pyo3(signature = (target, measurement, dt, *, output_limits=(None, None)))]
+    fn update_with_terms(
+        &mut self,
+        target: f64,
+        measurement: f64,
+        dt: f64,
+        output_limits: Limits,
+    ) -> PyResult<PyControlTerms> {
+        finite(target, "target")?;
+        finite(measurement, "measurement")?;
+        positive_dt(dt)?;
+        let bounds = bounds(output_limits)?;
+        let mut next = self.inner;
+        let terms = PyControlTerms::checked(next.update_bounded_with_terms(
+            target,
+            measurement,
+            dt,
+            bounds,
+        ))?;
+        self.inner = next;
+        Ok(terms)
     }
 }
 
@@ -491,6 +520,25 @@ impl PyController {
         Ok(output)
     }
 
+    /// Advance one control cycle, returning actual contributions and command.
+    /// Feedforward is evaluated once, just as in update. Callback exceptions
+    /// propagate unchanged; nonfinite returned contributions raise OverflowError.
+    /// On failure native state is unchanged, but Python callback side effects
+    /// cannot be undone.
+    fn update_with_terms(&mut self, measurement: f64, dt: f64) -> PyResult<PyControlTerms> {
+        finite(measurement, "measurement")?;
+        positive_dt(dt)?;
+        let mut next = self.inner.clone();
+        let terms = controller_call!(&mut next, update_with_terms, measurement, dt);
+        if let Some(error) = next.python_feedforward_mut().and_then(|ff| ff.error.take()) {
+            return Err(error);
+        }
+        let terms = PyControlTerms::checked(terms)?;
+        controller_call!(&next, profiler).validate_reference()?;
+        self.inner = next;
+        Ok(terms)
+    }
+
     // A callable can capture its own Controller. Expose the Python reference
     // to the GC and release it on cycle collection.
     fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
@@ -515,6 +563,7 @@ impl PyController {
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyAntiWindup>()?;
     module.add_class::<PyPidConfig>()?;
+    module.add_class::<PyControlTerms>()?;
     module.add_class::<PyProfileReference>()?;
     module.add_class::<PyTrapezoidalProfiler>()?;
     module.add_class::<PyRateLimiterConfig>()?;

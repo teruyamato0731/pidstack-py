@@ -7,8 +7,29 @@
 <p align="center">
   <a href="https://github.com/teruyamato0731/pidstack-py/actions/workflows/ci.yml"><img src="https://github.com/teruyamato0731/pidstack-py/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://pypi.org/project/pidstack/"><img src="https://img.shields.io/pypi/v/pidstack" alt="PyPI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-67ac09.svg" alt="MIT"></a>
+  <a href="https://github.com/teruyamato0731/pidstack-py/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-67ac09.svg" alt="MIT"></a>
 </p>
+
+<p align="center">
+  <a href="https://github.com/teruyamato0731/pidstack-py/tree/main/docs">Documentation</a> |
+  <a href="https://github.com/teruyamato0731/pidstack-py/tree/main/examples">Examples</a> |
+  <a href="https://github.com/teruyamato0731/pidstack-py/releases">Releases</a>
+</p>
+
+## Features
+
+- Native Rust PID control with Python-friendly configuration and typed APIs.
+- Two-degree-of-freedom PID, derivative filtering and anti-windup.
+- Trapezoidal/triangular motion profiles, amplitude and output slew limits.
+- Optional Python feedforward callbacks.
+- Actual P/I/D/FF contributions and effective output bounds for analysis.
+- No additional Python runtime dependencies.
+
+## Requirements
+
+Regular CPython 3.10 or newer. Wheels are available for Linux and macOS
+(x86_64 and ARM64) and Windows (x86_64). Rust is not required when installing
+a supported wheel.
 
 ## Installation
 
@@ -16,17 +37,10 @@
 pip install pidstack
 ```
 
-Or, in a project managed with uv:
+Or use `uv add pidstack`. See [Installation](https://github.com/teruyamato0731/pidstack-py/blob/main/docs/installation.md)
+for platform and source-build details.
 
-```sh
-uv add pidstack
-```
-
-[PyPI](https://pypi.org/project/pidstack/) provides CPython 3.10+ wheels
-for Linux and macOS (x86_64 and ARM64) and Windows (x86_64).
-Installing a supported wheel does not require Rust.
-
-## Usage
+## Quick Start
 
 ```python
 from pidstack import AntiWindup, Controller, PidConfig
@@ -41,138 +55,20 @@ controller.target = 1.0
 command = controller.update(measurement=0.5, dt=0.01)
 ```
 
-`Pid` accepts the reference every update; `Controller` holds a target.
-Both delegate the control computation to pidstack-rs 0.1.0 using f64.
-Choose the anti-windup mode with `AntiWindup.NONE` (default) or
-`AntiWindup.PARTIAL_INTEGRATION`; strings and integers are not accepted.
-The mode is a native immutable enum value; compare values using `==`.
-Config objects are immutable. `configure` retunes gains without clearing
-history except where required by the Rust core; `reset` initializes history.
-A limit of `None` means unbounded on that side. Time is in seconds.
-Finite samples, positive finite periods and representable intermediate
-arithmetic are required; invalid values are rejected before stepping.
-A nonfinite returned command raises `OverflowError`, but a finite saturated
-command is not proof that every intermediate is representable.
+`Controller` holds the target; `Pid` accepts the target on each update.
+The caller supplies the measurement and sampling period in seconds.
 
-pidstack supports direct PID feedback, setpoint weights,
-derivative filtering, amplitude limits, partial-integration anti-windup,
-trapezoidal/triangular motion profiling, output slew limiting, and
-user-defined feedforward. See [first-order plant example](examples/first_order.py).
+## Documentation
 
-### Motion profiling
+- [Usage](https://github.com/teruyamato0731/pidstack-py/blob/main/docs/usage.md): feedback, optional components and control-term analysis.
+- [API reference](https://github.com/teruyamato0731/pidstack-py/blob/main/docs/api.md): Python classes, signatures and parameters.
+- [Numerical contract](https://github.com/teruyamato0731/pidstack-py/blob/main/docs/numerical-contract.md): validation, limits and update behavior.
+- [Examples](https://github.com/teruyamato0731/pidstack-py/blob/main/examples/README.md): runnable experiments.
+- [All documentation](https://github.com/teruyamato0731/pidstack-py/tree/main/docs): installation and development guides.
 
-```python
-from pidstack import Controller, PidConfig, TrapezoidalProfiler
-
-controller = Controller(
-    PidConfig(kp=2.0, ki=1.0),
-    profiler=TrapezoidalProfiler(max_velocity=1.0, max_acceleration=2.0),
-)
-controller.reset(target=0.0, measurement=0.0)
-controller.target = 3.0
-command = controller.update(measurement=0.0, dt=0.01)
-reference = controller.reference  # position, velocity, acceleration
-```
-
-The Controller copies only the supplied profiler's configuration and owns
-the profile state. Reset seeds its position from the measurement and its
-velocity from optional `reference_velocity` (default zero). Each update
-advances it once; reading `reference` does not advance it. Direct mode's
-reference is the scalar held target. Retune an active profile with
-`configure_profile(max_velocity=..., max_acceleration=...)`.
-
-For standalone profiling, call `TrapezoidalProfiler.reset(position, velocity)`
-and `update(goal, dt)` to receive an immutable `ProfileReference`.
-Limits must be finite and positive; reset speed must be within the limit.
-Invalid calls leave state unchanged. Finite returned samples are checked;
-representable intermediate arithmetic remains a caller precondition.
-See the [profile tracking example](examples/profile.py).
-
-### Output slew limiting
-
-```python
-from pidstack import Controller, PidConfig, RateLimiterConfig
-
-controller = Controller(
-    PidConfig(kp=2.0),
-    output_limits=(-2.0, 2.0),
-    output_slew=RateLimiterConfig(rise_rate=1.0, fall_rate=2.0),
-)
-controller.reset(target=0.0, measurement=0.0, previous_output=0.0)
-controller.target = 5.0
-assert controller.update(measurement=0.0, dt=0.1) == 0.1
-```
-
-Rates are nonnegative finite magnitudes in output units per second; zero
-prevents motion in that direction. Use `RateLimiterConfig.symmetric(rate)`
-for equal rates. The Controller applies slew to the total output together with
-amplitude bounds and anti-windup in the Rust core. If the previous output is
-outside newly configured amplitude bounds and the reachable interval does
-not intersect them, amplitude takes priority. The actual adopted output
-seeds the next interval. Use `configure_output_slew(config)` to retune the
-enabled component without resetting its history; `output_slew_config` returns
-its immutable configuration, or `None` if disabled.
-
-For independent use, `RateLimiter(config)` exposes `reset(value)`,
-`reachable(dt)`, `update(target, dt)`, `value`, and `configure(config)`.
-See the [output slew example](examples/output_slew.py).
-
-### Feedforward
-
-Direct control accepts a callable `feedforward(target, dt)`:
-
-```python
-from pidstack import Controller, PidConfig
-
-controller = Controller(PidConfig(kp=2.0), feedforward=lambda target, dt: target)
-controller.target = 1.0
-command = controller.update(measurement=0.5, dt=0.01)
-```
-
-With a motion profiler, the first argument is the immutable
-`ProfileReference` from that update (position, velocity, acceleration).
-For example, the nominal inverse of a first-order unit-gain plant:
-
-```python
-from pidstack import Controller, PidConfig, ProfileReference, TrapezoidalProfiler
-
-def ff(reference: ProfileReference, dt: float) -> float:
-    return reference.position + 0.4 * reference.velocity
-
-controller = Controller(
-    PidConfig(kp=2.0, ki=1.0),
-    profiler=TrapezoidalProfiler(max_velocity=1.0, max_acceleration=2.0),
-    feedforward=ff,
-    output_limits=(-3.0, 3.0),
-)
-```
-
-The actual Rust Controller invokes the callback once per update that reaches
-feedforward evaluation, including an attempt that raises. Its finite numeric return value is added to feedback
-before the total-output amplitude and slew limits. It is not called by
-`reset` or by reading properties. Omitting it keeps the native disabled
-feedforward path. Callback exceptions propagate unchanged; on a failed
-update the Rust PID, profiler and slew state remain unchanged, but side
-effects inside Python code cannot be undone. The callable may hold its own
-state, but must not access or update the same Controller during the callback.
-See [the feedforward tracking example](examples/feedforward.py).
-
-## Development
-
-Python 3.10+, Rust 1.95, and [uv](https://docs.astral.sh/uv/) are required.
-With mise:
-
-```sh
-mise trust
-mise install
-mise run setup
-mise run test
-uv run --locked python examples/first_order.py
-```
-
-Without mise, use rustup with the pinned `rust-toolchain.toml` and
-`uv sync --locked --group dev`. See [distribution verification](docs/distribution.md) for wheel and source-archive checks.
+The documentation describes the main branch; see the corresponding
+[release tag](https://github.com/teruyamato0731/pidstack-py/releases) when using an older version.
 
 ## License
 
-[MIT](LICENSE).
+This project is licensed under the [MIT License](https://github.com/teruyamato0731/pidstack-py/blob/main/LICENSE).

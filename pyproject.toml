@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "pidstack"
-version = "0.1.0"
+version = "0.2.0"
 description = "Python bindings for the pidstack Rust PID control library"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -25,6 +25,7 @@ classifiers = [
 
 [project.urls]
 Repository = "https://github.com/teruyamato0731/pidstack-py"
+Documentation = "https://github.com/teruyamato0731/pidstack-py/tree/main/docs"
 "Rust core" = "https://github.com/teruyamato0731/pidstack-rs"
 
 [dependency-groups]

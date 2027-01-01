@@ -81,7 +81,7 @@ def check(directory: Path) -> None:
             raise ValueError("source distribution license metadata mismatch")
         for source in {
             "Cargo.toml", "Cargo.lock", "pyproject.toml", "README.md", "LICENSE",
-            "src/lib.rs", "src/profile.rs", "src/slew.rs", "src/feedforward.rs",
+            "src/lib.rs", "src/profile.rs", "src/slew.rs", "src/feedforward.rs", "src/terms.rs",
             "python/pidstack/__init__.py", "python/pidstack/_native.pyi",
             "python/pidstack/py.typed",
         } | license_files:
