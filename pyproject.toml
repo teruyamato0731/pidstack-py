@@ -25,6 +25,7 @@ classifiers = [
 
 [project.urls]
 Repository = "https://github.com/teruyamato0731/pidstack-py"
+Documentation = "https://github.com/teruyamato0731/pidstack-py/tree/main/docs"
 "Rust core" = "https://github.com/teruyamato0731/pidstack-rs"
 
 [dependency-groups]
